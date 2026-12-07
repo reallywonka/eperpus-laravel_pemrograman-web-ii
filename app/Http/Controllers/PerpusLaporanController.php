@@ -8,19 +8,29 @@ use Barryvdh\DomPDF\Facade\Pdf;
 
 class PerpusLaporanController extends Controller
 {
-    // Mengambil data buku dari MySQL sesuai filter kategori
-    private function ambilDataBuku(string $kategori = 'Semua')
+    // Mengambil data buku secara aman (Eloquent Parameter Binding + Whitelist)
+    private function ambilDataBuku(string $kategori = 'Semua', ?string $keyword = null, string $sort = 'kode_buku')
     {
-        $query = Buku::orderBy('kode_buku', 'asc');
+        $kolomDiizinkan = ['kode_buku', 'judul_buku', 'stok', 'harga'];
+        $sortAman = in_array($sort, $kolomDiizinkan, true) ? $sort : 'kode_buku';
+
+        $query = Buku::query();
 
         if ($kategori !== 'Semua') {
             $query->where('kategori', $kategori);
         }
 
-        return $query->get();
+        if (!empty($keyword)) {
+            $query->where(function ($subQuery) use ($keyword) {
+                $subQuery->where('kode_buku', 'like', '%' . $keyword . '%')
+                         ->orWhere('judul_buku', 'like', '%' . $keyword . '%')
+                         ->orWhere('penulis', 'like', '%' . $keyword . '%');
+            });
+        }
+
+        return $query->orderBy($sortAman, 'asc')->get();
     }
 
-    // Menghitung rekapitulasi total judul, total eksemplar, dan total nilai aset
     private function hitungRekap($bukus): array
     {
         $total_judul = $bukus->count();
@@ -39,26 +49,61 @@ class PerpusLaporanController extends Controller
         ];
     }
 
-    // 1. Halaman Utama Laporan di Browser (/perpus/laporan)
+    // 1. Halaman Utama Laporan (Validasi + Pencarian Aman + Whitelist Sort)
     public function index(Request $request)
     {
-        $kategori = $request->query('kategori', 'Semua');
-        $bukus = $this->ambilDataBuku($kategori);
+        $validated = $request->validate([
+            'kategori' => 'nullable|string|max:50',
+            'q' => 'nullable|string|max:100',
+            'sort' => 'nullable|string|max:30',
+        ]);
+
+        $kategori = $validated['kategori'] ?? 'Semua';
+        $keyword = $validated['q'] ?? null;
+        $sortInput = $validated['sort'] ?? 'kode_buku';
+
+        $kolomDiizinkan = ['kode_buku', 'judul_buku', 'stok', 'harga'];
+        $sort = in_array($sortInput, $kolomDiizinkan, true) ? $sortInput : 'kode_buku';
+
+        $bukus = $this->ambilDataBuku($kategori, $keyword, $sort);
         $rekap = $this->hitungRekap($bukus);
 
         return view('perpus_laporan_index', [
             'bukus' => $bukus,
             'kategori_aktif' => $kategori,
+            'keyword' => $keyword,
+            'sort' => $sort,
             'rekap' => $rekap,
         ]);
     }
 
-    // 2. Export PDF dengan DomPDF (/perpus/laporan/pdf)
+    // 2. Simpan Buku Baru (POST + @csrf + Validasi + Anti Mass Assignment)
+    public function store(Request $request)
+    {
+        $validated = $request->validate([
+            'kode_buku' => 'required|string|max:20|unique:bukus,kode_buku',
+            'judul_buku' => 'required|string|max:150',
+            'penulis' => 'required|string|max:100',
+            'kategori' => 'required|in:Pemrograman,Basis Data,Jaringan',
+            'stok' => 'required|integer|min:0',
+            'harga' => 'required|integer|min:0',
+        ]);
+
+        Buku::create($validated);
+
+        return redirect('/perpus/laporan')
+            ->with('sukses', 'Buku baru berhasil disimpan secara aman (tervalidasi & otomatis di-escape oleh Blade).');
+    }
+
+    // 3. Export PDF dengan DomPDF
     public function exportPdf(Request $request)
     {
         $kategori = $request->query('kategori', 'Semua');
+        $keyword = $request->query('q');
+        $sort = $request->query('sort', 'kode_buku');
         $mode = $request->query('mode', 'download');
-        $bukus = $this->ambilDataBuku($kategori);
+
+        $bukus = $this->ambilDataBuku($kategori, $keyword, $sort);
         $rekap = $this->hitungRekap($bukus);
 
         $pdf = Pdf::loadView('perpus_laporan_pdf', [
@@ -71,18 +116,17 @@ class PerpusLaporanController extends Controller
         $slug_kategori = str_replace(' ', '-', $kategori);
         $nama_file = 'Laporan-EPerpus-' . $slug_kategori . '-' . date('Ymd') . '.pdf';
 
-        if ($mode === 'stream') {
-            return $pdf->stream($nama_file);
-        }
-
-        return $pdf->download($nama_file);
+        return $mode === 'stream' ? $pdf->stream($nama_file) : $pdf->download($nama_file);
     }
 
-    // 3. Export Excel / CSV UTF-8 BOM (/perpus/laporan/excel)
+    // 4. Export Excel / CSV UTF-8 BOM
     public function exportExcel(Request $request)
     {
         $kategori = $request->query('kategori', 'Semua');
-        $bukus = $this->ambilDataBuku($kategori);
+        $keyword = $request->query('q');
+        $sort = $request->query('sort', 'kode_buku');
+
+        $bukus = $this->ambilDataBuku($kategori, $keyword, $sort);
         $rekap = $this->hitungRekap($bukus);
 
         $slug_kategori = str_replace(' ', '-', $kategori);
@@ -95,23 +139,13 @@ class PerpusLaporanController extends Controller
 
         return response()->streamDownload(function () use ($bukus, $rekap) {
             $handle = fopen('php://output', 'w');
-
-            // Sisipkan UTF-8 BOM agar Excel membaca karakter & pemisah dengan rapi
             fwrite($handle, "\xEF\xBB\xBF");
 
-            // Header Tabel
             fputcsv($handle, [
-                'No',
-                'Kode Buku',
-                'Judul Buku',
-                'Penulis',
-                'Kategori',
-                'Stok (Eks)',
-                'Harga Satuan (Rp)',
-                'Subtotal Aset (Rp)'
+                'No', 'Kode Buku', 'Judul Buku', 'Penulis',
+                'Kategori', 'Stok (Eks)', 'Harga Satuan (Rp)', 'Subtotal Aset (Rp)'
             ], ';');
 
-            // Baris Data
             $no = 1;
             foreach ($bukus as $buku) {
                 fputcsv($handle, [
@@ -126,7 +160,6 @@ class PerpusLaporanController extends Controller
                 ], ';');
             }
 
-            // Rekapitulasi Total
             fputcsv($handle, [], ';');
             fputcsv($handle, ['', '', 'TOTAL JUDUL BUKU', '', '', $rekap['total_judul'] . ' Judul', '', ''], ';');
             fputcsv($handle, ['', '', 'TOTAL EKSEMPLAR TERSEDIA', '', '', $rekap['total_stok'], '', ''], ';');

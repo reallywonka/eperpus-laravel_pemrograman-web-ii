@@ -9,6 +9,7 @@ Route::get('/', function () {
 
 Route::prefix('perpus/laporan')->group(function () {
     Route::get('/', [PerpusLaporanController::class, 'index']);
+    Route::post('/tambah', [PerpusLaporanController::class, 'store']);
     Route::get('/pdf', [PerpusLaporanController::class, 'exportPdf']);
     Route::get('/excel', [PerpusLaporanController::class, 'exportExcel']);
 });
