@@ -106,6 +106,9 @@
             <b>Total Estimasi Nilai Aset Buku:</b>
             <span style="font-size: 16px; color: #1d4ed8;"><b>Rp {{ number_format($rekap['total_aset'], 0, ',', '.') }}</b></span>
         </div>
+        <p style="margin-top: 24px; font-size: 12px; color: #94a3b8; text-align: center;">
+            © {{ date('Y') }} UPT Perpustakaan Digital Kampus — Dikembangkan oleh Fajar Maulana
+        </p>
     </div>
 </body>
 </html>
